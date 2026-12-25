@@ -1,0 +1,110 @@
+name: verify-sd2706-sm50-build-cost
+
+on:
+  push:
+    branches: [ci/verify-sd2706-sm50]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    container:
+      image: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE_ARCHS: "61;70;75;80;86;89;90;100;120"
+      SM50_ARCHS: "50;61;70;75;80;86;89;90;100;120"
+    steps:
+      - name: Install build tools
+        run: |
+          set -euxo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates cmake git ninja-build python3 time g++
+          cmake --version
+          nvcc --version
+
+      - name: Confirm compiler accepts both architecture sets
+        run: |
+          set -euxo pipefail
+          nvcc --list-gpu-code | tee /tmp/gpu-code.txt
+          grep -q 'sm_50' /tmp/gpu-code.txt
+          for arch in 61 70 75 80 86 89 90 100 120; do
+            grep -q "sm_${arch}" /tmp/gpu-code.txt
+          done
+          printf 'base_arches=%s\nsm50_arches=%s\n' "$BASE_ARCHS" "$SM50_ARCHS"
+
+      - name: Checkout exact source once
+        uses: actions/checkout@v4
+        with:
+          repository: leejet/stable-diffusion.cpp
+          ref: 0a45f1ec4c4dde81ac8fe1b231bed42756498649
+          path: source
+          fetch-depth: 1
+
+      - name: Build baseline architecture set
+        run: |
+          set -euxo pipefail
+          cmake -S source -B build-base -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="$BASE_ARCHS"
+          /usr/bin/time -f 'real_s=%e user_s=%U sys_s=%S' -o base-time.txt \
+            cmake --build build-base --parallel "$(nproc)"
+
+      - name: Build with sm_50 added
+        run: |
+          set -euxo pipefail
+          cmake -S source -B build-sm50 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="$SM50_ARCHS"
+          /usr/bin/time -f 'real_s=%e user_s=%U sys_s=%S' -o sm50-time.txt \
+            cmake --build build-sm50 --parallel "$(nproc)"
+
+      - name: Report build time and binary size comparison
+        run: |
+          set -euxo pipefail
+          cat > /tmp/compare.py <<'PY'
+          from pathlib import Path
+          import json
+
+          def binaries(root):
+              return {p.relative_to(root).as_posix(): p.stat().st_size
+                      for p in root.rglob("*") if p.is_file() and p.suffix in {".so", ".a"}}
+
+          base = binaries(Path("build-base"))
+          sm50 = binaries(Path("build-sm50"))
+          if not base or set(base) != set(sm50):
+              raise SystemExit(f"binary sets differ or empty: base={sorted(base)}, sm50={sorted(sm50)}")
+          rows = []
+          for name in sorted(base):
+              rows.append({"artifact": name, "base_bytes": base[name], "sm50_bytes": sm50[name],
+                           "delta_bytes": sm50[name] - base[name]})
+          report = {"base_architectures": "61;70;75;80;86;89;90;100;120",
+                    "sm50_architectures": "50;61;70;75;80;86;89;90;100;120",
+                    "base_timing": Path("base-time.txt").read_text().strip(),
+                    "sm50_timing": Path("sm50-time.txt").read_text().strip(),
+                    "artifacts": rows,
+                    "base_total_bytes": sum(base.values()),
+                    "sm50_total_bytes": sum(sm50.values()),
+                    "total_delta_bytes": sum(sm50.values()) - sum(base.values())}
+          Path("comparison.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+          python3 /tmp/compare.py
+
+      - name: Upload comparison evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: sd2706-sm50-build-comparison
+          path: |
+            base-time.txt
+            sm50-time.txt
+            comparison.json
+          if-no-files-found: error
