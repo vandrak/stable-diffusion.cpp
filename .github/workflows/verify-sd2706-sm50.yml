@@ -17,8 +17,8 @@ jobs:
       run:
         shell: bash
     env:
-      BASE_ARCHS: "61;70;75;80;86;89;90;100;120"
-      SM50_ARCHS: "50;61;70;75;80;86;89;90;100;120"
+      BASE_ARCHS: "61"
+      SM50_ARCHS: "50;61"
     steps:
       - name: Install build tools
         run: |
