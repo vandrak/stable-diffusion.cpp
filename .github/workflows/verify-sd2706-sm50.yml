@@ -46,13 +46,14 @@ jobs:
           ref: 0a45f1ec4c4dde81ac8fe1b231bed42756498649
           path: source
           fetch-depth: 1
+          submodules: recursive
 
       - name: Build baseline architecture set
         run: |
           set -euxo pipefail
           cmake -S source -B build-base -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DGGML_CUDA=ON \
+            -DSD_CUDA=ON -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES="$BASE_ARCHS"
           /usr/bin/time -f 'real_s=%e user_s=%U sys_s=%S' -o base-time.txt \
             cmake --build build-base --parallel "$(nproc)"
@@ -62,7 +63,7 @@ jobs:
           set -euxo pipefail
           cmake -S source -B build-sm50 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DGGML_CUDA=ON \
+            -DSD_CUDA=ON -DGGML_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES="$SM50_ARCHS"
           /usr/bin/time -f 'real_s=%e user_s=%U sys_s=%S' -o sm50-time.txt \
             cmake --build build-sm50 --parallel "$(nproc)"
